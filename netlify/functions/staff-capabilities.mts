@@ -18,7 +18,7 @@ import {
   type CapabilityActionRow,
 } from './_shared/staff-capability-store.mts'
 
-type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed'
+type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed' | 'modo'
 
 type FederatedProfile = {
   name?: string
@@ -47,7 +47,7 @@ function normalize(value: string) {
 
 function sourceFromRequest(request: Request): SourceApp | null {
   const source = normalize(String(request.headers.get('x-staff-source') || '').trim())
-  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed') return source
+  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed' || source === 'modo') return source
   return null
 }
 
@@ -114,6 +114,15 @@ async function authorize(request: Request) {
 
   if (sourceApp === 'nexa') {
     const expected = env('STAFF_NEXA_SERVICE_KEY')
+    if (!expected || token !== expected) return null
+    return { sourceApp, subjectId }
+  }
+
+  // Modo: service key própria, como a Nexa. Não há validação de sessão
+  // via produto (a Modo não expõe /api/staff/session); a conversa usa a
+  // modo-assistant.mts direto, e o gateway não oferece capability p/ modo.
+  if (sourceApp === 'modo') {
+    const expected = env('STAFF_MODO_SERVICE_KEY')
     if (!expected || token !== expected) return null
     return { sourceApp, subjectId }
   }
@@ -450,6 +459,7 @@ export default async (request: Request) => {
         nexa: 'federated_action_audit',
         healthwallet: 'ephemeral_web_search',
         mydatamed: 'ephemeral_web_search',
+        modo: 'brand_context_only',
       },
     })
   }
@@ -485,6 +495,12 @@ export default async (request: Request) => {
       }
       const result = await routeNexa(request, auth.subjectId, message, profile)
       return json(200, result as Record<string, unknown>)
+    }
+
+    // A fonte modo não tem capability no gateway: a conversa vive na
+    // modo-assistant.mts. Qualquer capability pedida aqui é recusada.
+    if (auth.sourceApp === 'modo') {
+      return json(403, { error: 'unsupported_scope' })
     }
 
     if (capability !== 'web.appointment.search') {

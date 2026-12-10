@@ -15,7 +15,8 @@
     "android:run": "npm run android:sync && npx cap run android",
     "test:browser-actions": "node --test scripts/browser-actions.test.mjs",
     "test:capabilities": "node --test scripts/staff-capabilities.test.mjs",
-    "test:mydatamed-assistant": "node --test scripts/mydatamed-assistant.test.mjs"
+    "test:mydatamed-assistant": "node --test scripts/mydatamed-assistant.test.mjs",
+    "test:modo-assistant": "node --test scripts/modo-assistant.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "8.4.1",
