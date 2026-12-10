@@ -18,7 +18,7 @@ import {
   type CapabilityActionRow,
 } from './_shared/staff-capability-store.mts'
 
-type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed'
+type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed' | 'mindcompliance'
 
 type FederatedProfile = {
   name?: string
@@ -47,7 +47,7 @@ function normalize(value: string) {
 
 function sourceFromRequest(request: Request): SourceApp | null {
   const source = normalize(String(request.headers.get('x-staff-source') || '').trim())
-  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed') return source
+  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed' || source === 'mindcompliance') return source
   return null
 }
 
@@ -87,9 +87,17 @@ function appointmentSearchIntent(message: string) {
   return action.test(value) && target.test(value)
 }
 
-async function validateHealthSession(token: string, subjectId: string) {
+function sessionUrlForSource(sourceApp: SourceApp) {
+  // Cada produto valida a sessão do usuário no seu próprio /api/staff/session.
+  if (sourceApp === 'mindcompliance') {
+    return env('STAFF_MINDCOMPLIANCE_SESSION_URL') || 'https://mindcompliance.org/api/staff/session'
+  }
+  return env('STAFF_HEALTHWALLET_SESSION_URL') || 'https://mydatamed.com/api/staff/session'
+}
+
+async function validateHealthSession(token: string, subjectId: string, sourceApp: SourceApp) {
   if (!token) return false
-  const url = env('STAFF_HEALTHWALLET_SESSION_URL') || 'https://mydatamed.com/api/staff/session'
+  const url = sessionUrlForSource(sourceApp)
   try {
     const response = await fetch(url, {
       method: 'GET',
@@ -118,7 +126,7 @@ async function authorize(request: Request) {
     return { sourceApp, subjectId }
   }
 
-  if (await validateHealthSession(token, subjectId)) {
+  if (await validateHealthSession(token, subjectId, sourceApp)) {
     return { sourceApp, subjectId }
   }
 
@@ -450,6 +458,10 @@ export default async (request: Request) => {
         nexa: 'federated_action_audit',
         healthwallet: 'ephemeral_web_search',
         mydatamed: 'ephemeral_web_search',
+        // MindCompliance: nenhuma capability web neste gateway. A conversa
+        // da Maya passa pela função dedicada mindcompliance-assistant.mts,
+        // que recebe só o contexto operacional da empresa (company_context_only).
+        mindcompliance: 'assistant_only',
       },
     })
   }
@@ -485,6 +497,15 @@ export default async (request: Request) => {
       }
       const result = await routeNexa(request, auth.subjectId, message, profile)
       return json(200, result as Record<string, unknown>)
+    }
+
+    if (auth.sourceApp === 'mindcompliance') {
+      // Nenhuma capability web habilitada para o MindCompliance: a Maya
+      // conversa pela função dedicada mindcompliance-assistant.mts (a busca
+      // de horários web.appointment.search é específica de saúde e não se
+      // aplica à NR-1). A fonte fica liberada aqui para validação de sessão
+      // consistente e roteamento futuro de capabilities.
+      return json(403, { error: 'unsupported_scope' })
     }
 
     if (capability !== 'web.appointment.search') {

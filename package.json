@@ -14,7 +14,8 @@
     "android:open": "npx cap open android",
     "android:run": "npm run android:sync && npx cap run android",
     "test:browser-actions": "node --test scripts/browser-actions.test.mjs",
-    "test:capabilities": "node --test scripts/staff-capabilities.test.mjs"
+    "test:capabilities": "node --test scripts/staff-capabilities.test.mjs",
+    "test:mindcompliance-assistant": "node --test scripts/mindcompliance-assistant.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "8.4.1",
