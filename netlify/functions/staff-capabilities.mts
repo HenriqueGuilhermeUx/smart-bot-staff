@@ -18,7 +18,7 @@ import {
   type CapabilityActionRow,
 } from './_shared/staff-capability-store.mts'
 
-type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed'
+type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed' | 'sindcopilot'
 
 type FederatedProfile = {
   name?: string
@@ -47,7 +47,7 @@ function normalize(value: string) {
 
 function sourceFromRequest(request: Request): SourceApp | null {
   const source = normalize(String(request.headers.get('x-staff-source') || '').trim())
-  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed') return source
+  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed' || source === 'sindcopilot') return source
   return null
 }
 
@@ -87,9 +87,20 @@ function appointmentSearchIntent(message: string) {
   return action.test(value) && target.test(value)
 }
 
-async function validateHealthSession(token: string, subjectId: string) {
+function sessionUrlForSource(source: SourceApp) {
+  // Cada produto valida a sessão do usuário no seu próprio /api/staff/session.
+  // A conversa da Maya do SindCopilot NÃO passa por este gateway: ela usa a
+  // função dedicada sindcopilot-assistant.mts. O gateway só roteia capabilities
+  // web — e web.appointment.search não se aplica ao SindCopilot (o gateway
+  // responde CAPABILITY_NOT_APPLICABLE). A fonte fica liberada aqui para
+  // roteamento futuro de capabilities e validação de sessão consistente.
+  if (source === 'sindcopilot') return env('STAFF_SINDCOPILOT_SESSION_URL') || 'https://sindcopilot.com/api/staff/session'
+  return env('STAFF_HEALTHWALLET_SESSION_URL') || 'https://mydatamed.com/api/staff/session'
+}
+
+async function validateHealthSession(token: string, subjectId: string, sourceApp: SourceApp) {
   if (!token) return false
-  const url = env('STAFF_HEALTHWALLET_SESSION_URL') || 'https://mydatamed.com/api/staff/session'
+  const url = sessionUrlForSource(sourceApp)
   try {
     const response = await fetch(url, {
       method: 'GET',
@@ -118,7 +129,7 @@ async function authorize(request: Request) {
     return { sourceApp, subjectId }
   }
 
-  if (await validateHealthSession(token, subjectId)) {
+  if (await validateHealthSession(token, subjectId, sourceApp)) {
     return { sourceApp, subjectId }
   }
 
@@ -450,6 +461,7 @@ export default async (request: Request) => {
         nexa: 'federated_action_audit',
         healthwallet: 'ephemeral_web_search',
         mydatamed: 'ephemeral_web_search',
+        sindcopilot: 'ephemeral_web_search',
       },
     })
   }
