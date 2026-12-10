@@ -18,7 +18,7 @@ import {
   type CapabilityActionRow,
 } from './_shared/staff-capability-store.mts'
 
-type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed'
+type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed' | 'mindsteps'
 
 type FederatedProfile = {
   name?: string
@@ -47,7 +47,7 @@ function normalize(value: string) {
 
 function sourceFromRequest(request: Request): SourceApp | null {
   const source = normalize(String(request.headers.get('x-staff-source') || '').trim())
-  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed') return source
+  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed' || source === 'mindsteps') return source
   return null
 }
 
@@ -106,6 +106,29 @@ async function validateHealthSession(token: string, subjectId: string) {
   }
 }
 
+async function validateMindStepsSession(token: string, subjectId: string) {
+  if (!token) return false
+  // Sem default: a URL pública de produção do MindSteps ainda não está
+  // definida (dois backends — ver docs da Maya no mindsteps-tutoria).
+  // Sem a env, a fonte mindsteps falha fechada (401).
+  const url = env('STAFF_MINDSTEPS_SESSION_URL')
+  if (!url) return false
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(8000),
+    })
+    const payload = await response.json().catch(() => ({}))
+    return response.ok && payload?.valid === true && String(payload?.userId || '') === subjectId
+  } catch {
+    return false
+  }
+}
+
 async function authorize(request: Request) {
   const sourceApp = sourceFromRequest(request)
   const subjectId = subjectFromRequest(request)
@@ -116,6 +139,13 @@ async function authorize(request: Request) {
     const expected = env('STAFF_NEXA_SERVICE_KEY')
     if (!expected || token !== expected) return null
     return { sourceApp, subjectId }
+  }
+
+  if (sourceApp === 'mindsteps') {
+    if (await validateMindStepsSession(token, subjectId)) {
+      return { sourceApp, subjectId }
+    }
+    return null
   }
 
   if (await validateHealthSession(token, subjectId)) {
@@ -485,6 +515,12 @@ export default async (request: Request) => {
       }
       const result = await routeNexa(request, auth.subjectId, message, profile)
       return json(200, result as Record<string, unknown>)
+    }
+
+    if (auth.sourceApp === 'mindsteps') {
+      // A Maya do MindSteps conversa via mindsteps-assistant.mts, não pelo
+      // gateway de capabilities web. Não há capability web para escolas.
+      return json(403, { error: 'unsupported_scope' })
     }
 
     if (capability !== 'web.appointment.search') {
