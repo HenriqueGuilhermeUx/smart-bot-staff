@@ -24,6 +24,8 @@ const nexoffice = await read('../netlify/functions/nexoffice-assistant.mts')
 const modo = await read('../netlify/functions/modo-assistant.mts')
 const nexjud = await read('../netlify/functions/nexjud-assistant.mts')
 const mindsteps = await read('../netlify/functions/mindsteps-assistant.mts')
+const sindcopilot = await read('../netlify/functions/sindcopilot-assistant.mts')
+const mindcompliance = await read('../netlify/functions/mindcompliance-assistant.mts')
 const runtime = await read('../netlify/functions/_shared/assistant-usage.mts')
 const migration = await read('../supabase/migrations/20261230_staff_assistant_usage_v1.sql')
 
@@ -165,7 +167,7 @@ test('log de medição é allowlist: conteúdo e segredo não entram', () => {
   assert.equal(log.cachedTokens, 10)
 })
 
-test('as seis assistentes consomem o teto antes do provedor e respondem 429 claro', () => {
+test('as oito assistentes consomem o teto antes do provedor e respondem 429 claro', () => {
   for (const [name, src, product] of [
     ['mydatamed', mydatamed, 'mydatamed'],
     ['nexa', nexa, 'nexa'],
@@ -173,6 +175,8 @@ test('as seis assistentes consomem o teto antes do provedor e respondem 429 clar
     ['modo', modo, 'modo'],
     ['nexjud', nexjud, 'nexjud'],
     ['mindsteps', mindsteps, 'mindsteps'],
+    ['sindcopilot', sindcopilot, 'sindcopilot'],
+    ['mindcompliance', mindcompliance, 'mindcompliance'],
   ]) {
     assert.match(src, /consumeAssistantQuota/, name)
     assert.match(src, new RegExp(`product: '${product}'`), name)

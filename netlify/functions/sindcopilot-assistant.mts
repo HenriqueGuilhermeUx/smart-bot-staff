@@ -18,6 +18,14 @@
  *   guiar o fluxo, nunca afirmar que a assinatura DocWallet está ativa.
  * - SmartBots hoje é só `wa.me` manual; Modo ainda não integrado.
  */
+import {
+  assistantUsageLimits,
+  consumeAssistantQuota,
+  quotaBlockedBody,
+  quotaStoreUnavailableBody,
+  recordAssistantUsage,
+} from './_shared/assistant-usage.mts'
+
 type PortfolioCondominium = {
   id?: number
   name?: string
@@ -47,12 +55,13 @@ type AssistantPayload = {
   correlationId?: string
 }
 
-const json = (body: unknown, status = 200) =>
+const json = (body: unknown, status = 200, extraHeaders: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      ...extraHeaders,
     },
   })
 
@@ -135,6 +144,8 @@ export default async (request: Request) => {
       personalMemoryAccess: false,
       externalActions: false,
       authorityLevel: 1,
+      dailyUserLimit: assistantUsageLimits('sindcopilot').userDailyLimit,
+      dailyProductLimit: assistantUsageLimits('sindcopilot').productDailyLimit,
       capabilities: ['conversation', 'context_reasoning', 'next_step_structuring', 'draft_preparation'],
     })
   }
@@ -161,6 +172,26 @@ export default async (request: Request) => {
   if (!openaiKey) return json({ error: 'openai_not_configured' }, 503)
   const model = String(process.env.OPENAI_STAFF_SINDCOPILOT_MODEL || process.env.OPENAI_STAFF_MODEL || 'gpt-4o-mini')
 
+  // Teto diário (usuário + produto) fail-closed ANTES do provedor.
+  const quota = await consumeAssistantQuota({ product: 'sindcopilot', subjectId: workspaceId })
+  if (!quota.allowed) {
+    await recordAssistantUsage({
+      product: 'sindcopilot',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: quota.reason === 'usage_store_unavailable' ? 'usage_store_unavailable' : `blocked_${quota.reason}`,
+      quota,
+    })
+    if (quota.reason === 'usage_store_unavailable') {
+      return json(quotaStoreUnavailableBody({ workspaceId: workspaceId, correlationId: payload.correlationId || null }), 503)
+    }
+    return json(
+      quotaBlockedBody(quota, { workspaceId: workspaceId, correlationId: payload.correlationId || null }),
+      429,
+      { 'retry-after': String(quota.retryAfterSeconds) },
+    )
+  }
+
   const system = `Você é a Maya, assistente do síndico dentro do SindCopilot (ecossistema Alternative Ventures). Ajude e FAÇA de verdade — mas só dentro do SindCopilot.\n\nCONHECIMENTO DO PRODUTO:\n- ${SINDCOPILOT_KNOWLEDGE}\n\nREGRAS DE ISOLAMENTO:\n- Você recebe somente o contexto operacional do SindCopilot enviado nesta requisição (carteira/condomínio).\n- Você NÃO tem acesso e NÃO deve pedir acesso às memórias pessoais, documentos pessoais, saúde, família, finanças pessoais ou Smart Inbox do usuário do Staff.\n- Nunca misture contexto pessoal do Staff com contexto do SindCopilot. Não invente fatos ausentes no contexto.\n- Quando faltar um dado operacional, diga claramente que ele não veio no contexto.\n\nGUARDRAILS DO SINDICOPILOT (nunca flexibilizar):\n- NUNCA dê parecer jurídico, NUNCA prometa resultado legal e NUNCA afirme regra, artigo, cláusula, página, prazo ou penalidade sem fonte interna citada.\n- NUNCA envie comunicado ou mensagem a moradores: você só PREPARA rascunhos (comunicados, follow-ups, atas) para o síndico revisar e aprovar em 1 toque. O envio pertence ao síndico.\n- Não execute pagamento, assinatura, agendamento, publicação ou outra ação externa; apenas responda, organize, sugira, estruture próximos passos e prepare rascunhos. A execução e as aprovações pertencem ao síndico, dentro do SindCopilot.\n- Responda em português brasileiro, de forma clara, prática e direta ao síndico profissional.\n\nWorkspace: ${JSON.stringify(context.workspace || { id: workspaceId })}\nCondomínio em foco: ${JSON.stringify(context.condominium || null)}\nCarteira: ${JSON.stringify(context.portfolio)}\nResumo operacional: ${context.summary || '(sem resumo operacional nesta requisição)'}\nIntegrações: ${JSON.stringify(context.integrations)}\nPrioridades: ${JSON.stringify(context.priorities)}\nFatos adicionais permitidos: ${JSON.stringify(context.facts)}`
 
   try {
@@ -181,13 +212,46 @@ export default async (request: Request) => {
     })
 
     const result = await response.json().catch(() => ({}))
+    const usage = result?.usage ? {
+      promptTokens: Number(result.usage.prompt_tokens || 0),
+      completionTokens: Number(result.usage.completion_tokens || 0),
+      cachedTokens: Number(result.usage.prompt_tokens_details?.cached_tokens || 0),
+    } : null
     if (!response.ok) {
       console.error('sindcopilot-assistant OpenAI error', response.status)
-      return json({ error: 'assistant_provider_failed' }, 502)
+      await recordAssistantUsage({
+        product: 'sindcopilot',
+        conversationId: payload.correlationId || null,
+        model,
+        outcome: 'provider_error',
+        quota,
+        usage,
+        providerStatus: response.status,
+      })
+      return json({ error: 'assistant_provider_failed', message: 'A Maya não conseguiu responder agora. Tente novamente.' }, 502)
     }
 
     const content = String(result?.choices?.[0]?.message?.content || '').trim()
-    if (!content) return json({ error: 'empty_assistant_response' }, 502)
+    if (!content) {
+      await recordAssistantUsage({
+        product: 'sindcopilot',
+        conversationId: payload.correlationId || null,
+        model,
+        outcome: 'empty_response',
+        quota,
+        usage,
+      })
+      return json({ error: 'empty_assistant_response', message: 'A Maya não conseguiu responder agora. Tente novamente.' }, 502)
+    }
+
+    const measured = await recordAssistantUsage({
+      product: 'sindcopilot',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: 'ok',
+      quota,
+      usage,
+    })
 
     return json({
       ok: true,
@@ -200,16 +264,30 @@ export default async (request: Request) => {
       personalMemoryAccess: false,
       externalActions: false,
       authorityLevel: 1,
-      usage: result?.usage
-        ? {
-            promptTokens: Number(result.usage.prompt_tokens || 0),
-            completionTokens: Number(result.usage.completion_tokens || 0),
-            totalTokens: Number(result.usage.total_tokens || 0),
-          }
-        : null,
+      usage: usage ? {
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        cachedTokens: usage.cachedTokens,
+        totalTokens: usage.promptTokens + usage.completionTokens,
+        estimatedCostUsd: measured.estimatedCostUsd,
+      } : null,
+      quota: {
+        userCountToday: quota.userCountToday,
+        productCountToday: quota.productCountToday,
+        userDailyLimit: quota.userDailyLimit,
+        productDailyLimit: quota.productDailyLimit,
+        store: quota.store,
+      },
     })
   } catch (error) {
     console.error('sindcopilot-assistant error', error instanceof Error ? error.message.slice(0, 160) : 'unknown')
-    return json({ error: 'assistant_unavailable' }, 502)
+    await recordAssistantUsage({
+      product: 'sindcopilot',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: 'provider_unavailable',
+      quota,
+    }).catch(() => null)
+    return json({ error: 'assistant_unavailable', message: 'A Maya está temporariamente indisponível. Tente novamente.' }, 502)
   }
 }
