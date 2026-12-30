@@ -7,7 +7,6 @@ const worker = await readFile(new URL('../netlify/functions/staff-capabilities-w
 const core = await readFile(new URL('../netlify/functions/_shared/staff-capabilities-core.mts', import.meta.url), 'utf8')
 const store = await readFile(new URL('../netlify/functions/_shared/staff-capability-store.mts', import.meta.url), 'utf8')
 const nexa = await readFile(new URL('../netlify/functions/nexa-personal-assistant.mts', import.meta.url), 'utf8')
-const mindsteps = await readFile(new URL('../netlify/functions/mindsteps-assistant.mts', import.meta.url), 'utf8')
 const migration = await readFile(new URL('../supabase/migrations/20261012_staff_capabilities_gateway_v1.sql', import.meta.url), 'utf8')
 
 test('Nexa reuses the existing service bridge and restaurant capability', () => {
@@ -82,30 +81,16 @@ test('Browser Use stays on V4 with bounded cost and recording disabled', () => {
   assert.match(core, /0\.30/)
 })
 
-test('MindSteps source is accepted by the gateway with its own session check', () => {
-  assert.match(gateway, /'mindsteps'/)
-  assert.match(gateway, /STAFF_MINDSTEPS_SESSION_URL/)
-  assert.match(gateway, /validateMindStepsSession/)
-  // Sem URL default: falha fechada até a produção do MindSteps ser definida.
-  assert.doesNotMatch(gateway, /mindsteps.*onrender\.com\/api\/staff\/session/)
-  assert.doesNotMatch(gateway, /mindsteps.*railway\.app\/api\/staff\/session/)
-})
-
-test('MindSteps has no web capability in the gateway (appointment search is clinic-only)', () => {
-  assert.match(gateway, /auth\.sourceApp === 'mindsteps'/)
-  assert.match(gateway, /mindsteps-assistant\.mts/)
-})
-
-test('MindSteps assistant follows the NexOffice bridge contract with school guardrails', () => {
-  assert.match(mindsteps, /STAFF_MINDSTEPS_SERVICE_KEY/)
-  assert.match(mindsteps, /staff_mindsteps_bridge_not_configured/)
-  assert.match(mindsteps, /x-mindsteps-institution-id/)
-  assert.match(mindsteps, /institution_mismatch/)
-  assert.match(mindsteps, /mindsteps_context_only/)
-  assert.match(mindsteps, /externalActions: false/)
-  assert.match(mindsteps, /Nunca prometa nota, resultado em prova ou no ENEM/)
-  assert.match(mindsteps, /Nunca substitua o professor/)
-  assert.match(mindsteps, /draft_preparation/)
-  assert.doesNotMatch(mindsteps, /web\.appointment\.search/)
-  assert.doesNotMatch(mindsteps, /web\.restaurant\.reserve/)
+// Regressão Maya 30/12: nenhuma source pode sumir do gateway num merge
+// fora de sequência (ver scripts/maya-sources.test.mjs para a versão completa).
+test('Maya gateway keeps every product source and blocks assistant-only ones', () => {
+  for (const source of ['nexa', 'healthwallet', 'mydatamed', 'mindsteps', 'sindcopilot', 'mindcompliance', 'modo', 'nexjud']) {
+    assert.match(gateway, new RegExp(`'${source}'`))
+    assert.match(gateway, new RegExp(`source === '${source}'`))
+  }
+  const appointmentGate = gateway.indexOf("capability !== 'web.appointment.search'")
+  for (const source of ['mindsteps', 'sindcopilot', 'mindcompliance', 'modo', 'nexjud']) {
+    const block = gateway.indexOf(`auth.sourceApp === '${source}'`)
+    assert.ok(block > 0 && block < appointmentGate, `bloqueio 403 de ${source} antes da busca de horários`)
+  }
 })
