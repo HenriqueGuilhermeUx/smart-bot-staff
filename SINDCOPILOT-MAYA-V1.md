@@ -10,7 +10,7 @@
 | Arquivo | Papel |
 |---|---|
 | `netlify/functions/sindcopilot-assistant.mts` | Função conversacional da Maya do SindCopilot, espelhando `nexoffice-assistant.mts` (molde por produto). Auth por `STAFF_SINDCOPILOT_SERVICE_KEY` + header `x-sindcopilot-workspace-id`. Recebe só o contexto operacional montado pelo SindCopilot, responde/organiza/sugere/estrutura próximos passos e prepara rascunhos. Zero ação externa. |
-| `netlify/functions/staff-capabilities.mts` | Gateway passa a aceitar a fonte `sindcopilot` (`SourceApp`), com URL de sessão própria (`STAFF_SINDCOPILOT_SESSION_URL`, default `https://sindcopilot.com/api/staff/session`) e `privacyModes.sindcopilot = 'ephemeral_web_search'`. A conversa da Maya **não** passa pelo gateway — vai direto para `sindcopilot-assistant.mts`. O gateway só roteia capabilities web, e `web.appointment.search` não se aplica ao SindCopilot (responde `CAPABILITY_NOT_APPLICABLE`). |
+| `netlify/functions/staff-capabilities.mts` | Gateway passa a aceitar a fonte `sindcopilot` (`SourceApp`), com URL de sessão própria (`STAFF_SINDCOPILOT_SESSION_URL`, default `https://sindcopilot.com/api/staff/session`) e `privacyModes.sindcopilot = 'assistant_only'` e bloqueio `403 unsupported_scope` para qualquer capability web (a busca de horários de clínica não pode ser disparada por fonte de condomínio). A conversa da Maya **não** passa pelo gateway — vai direto para `sindcopilot-assistant.mts`. O gateway só roteia capabilities web, e `web.appointment.search` não se aplica ao SindCopilot (responde `403 unsupported_scope`). |
 | `scripts/sindcopilot-assistant.test.mjs` | Testes estáticos (node:test, mesmo estilo de `staff-capabilities.test.mjs`): molde, nível 1, guardrails, conhecimento real das integrações, fonte no gateway. Rodar com `npm run test:sindcopilot-assistant`. |
 
 ## Contrato da função `sindcopilot-assistant`
@@ -24,7 +24,7 @@
 
 ## Conhecimento embutido (só fatos verificados — nada inventado)
 
-- SindCopilot: copiloto do síndico profissional (condomínios, obrigações/compliance, ocorrências, documentos, comunicados, financeiro, fornecedores, visitas, assinaturas). Planos Starter R$ 97 / Pro R$ 247 / Scale sob consulta, 7 dias grátis.
+- SindCopilot: copiloto do síndico profissional (condomínios, obrigações/compliance, ocorrências, documentos, comunicados, financeiro, fornecedores, visitas, assinaturas). Planos Starter R$ 49,90/mês / Pro R$ 149,90/mês.
 - DocWallet EXISTE mas está DESLIGADA (via NexOffice, fora do ar, `VITE_NEXOFFICE_ENABLED=false`). A Maya guia o fluxo próprio em `/assinaturas` e nunca afirma que a DocWallet está ativa.
 - SmartBots/WhatsApp: só `wa.me` manual — sem envio automático.
 - Modo: ainda não integrado ao SindCopilot.

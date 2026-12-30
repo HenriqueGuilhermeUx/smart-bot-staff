@@ -109,7 +109,7 @@ function compactContext(value: SindCopilotContext | undefined) {
 
 const SINDCOPILOT_KNOWLEDGE = [
   'O SindCopilot é o copiloto de IA do síndico profissional: condomínios, obrigações/compliance, ocorrências, documentos, comunicados, financeiro, fornecedores, visitas e assinaturas.',
-  'Planos: Starter R$ 97/mês, Pro R$ 247/mês, Scale sob consulta; 7 dias grátis.',
+  'Planos: Starter R$ 49,90/mês, Pro R$ 149,90/mês.',
   'Assinaturas: o fluxo próprio do SindCopilot funciona; a DocWallet EXISTE mas está DESLIGADA (depende do NexOffice, que não está no ar — VITE_NEXOFFICE_ENABLED=false). Nunca afirme que assinar via DocWallet está disponível; oriente a usar o fluxo próprio em /assinaturas e a acompanhar a ligação do NexOffice.',
   'SmartBots/WhatsApp: hoje só link wa.me manual — não há envio automático. A Maya pode rascunhar a mensagem; o síndico envia.',
   'Modo (marketing): ainda não integrado ao SindCopilot — não prometa peças, créditos ou publicação.',

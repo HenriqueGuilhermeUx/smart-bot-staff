@@ -41,14 +41,16 @@ test('Maya knowledge states the real integration status (no invented availabilit
   assert.match(assistant, /VITE_NEXOFFICE_ENABLED=false/)
   assert.match(assistant, /só link wa\.me manual/)
   assert.match(assistant, /Modo \(marketing\): ainda não integrado/)
-  assert.match(assistant, /Starter R\$ 97\/mês, Pro R\$ 247\/mês/)
+  assert.match(assistant, /Starter R\$ 49,90\/mês, Pro R\$ 149,90\/mês/)
 })
 
 test('Gateway accepts the sindcopilot source with its own session URL', () => {
   assert.match(gateway, /'sindcopilot'/)
   assert.match(gateway, /STAFF_SINDCOPILOT_SESSION_URL/)
   assert.match(gateway, /https:\/\/sindcopilot\.com\/api\/staff\/session/)
-  assert.match(gateway, /sindcopilot: 'ephemeral_web_search'/)
+  assert.match(gateway, /sindcopilot: 'assistant_only'/)
+  assert.match(gateway, /auth\.sourceApp === 'sindcopilot'/)
+  assert.match(gateway, /unsupported_scope/)
   assert.match(gateway, /sindcopilot-assistant\.mts/)
 })
 

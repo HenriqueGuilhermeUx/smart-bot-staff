@@ -18,7 +18,7 @@ import {
   type CapabilityActionRow,
 } from './_shared/staff-capability-store.mts'
 
-type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed' | 'sindcopilot'
+type SourceApp = 'nexa' | 'healthwallet' | 'mydatamed' | 'mindsteps' | 'sindcopilot' | 'mindcompliance' | 'modo' | 'nexjud'
 
 type FederatedProfile = {
   name?: string
@@ -47,7 +47,7 @@ function normalize(value: string) {
 
 function sourceFromRequest(request: Request): SourceApp | null {
   const source = normalize(String(request.headers.get('x-staff-source') || '').trim())
-  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed' || source === 'sindcopilot') return source
+  if (source === 'nexa' || source === 'healthwallet' || source === 'mydatamed' || source === 'mindsteps' || source === 'sindcopilot' || source === 'mindcompliance' || source === 'modo' || source === 'nexjud') return source
   return null
 }
 
@@ -87,20 +87,20 @@ function appointmentSearchIntent(message: string) {
   return action.test(value) && target.test(value)
 }
 
-function sessionUrlForSource(source: SourceApp) {
+function sessionUrlForSource(sourceApp: SourceApp) {
   // Cada produto valida a sessão do usuário no seu próprio /api/staff/session.
-  // A conversa da Maya do SindCopilot NÃO passa por este gateway: ela usa a
-  // função dedicada sindcopilot-assistant.mts. O gateway só roteia capabilities
-  // web — e web.appointment.search não se aplica ao SindCopilot (o gateway
-  // responde CAPABILITY_NOT_APPLICABLE). A fonte fica liberada aqui para
-  // roteamento futuro de capabilities e validação de sessão consistente.
-  if (source === 'sindcopilot') return env('STAFF_SINDCOPILOT_SESSION_URL') || 'https://sindcopilot.com/api/staff/session'
+  // MindSteps sem default de propósito: a URL pública de produção ainda não
+  // está definida — sem STAFF_MINDSTEPS_SESSION_URL a fonte falha fechada.
+  if (sourceApp === 'mindsteps') return env('STAFF_MINDSTEPS_SESSION_URL')
+  if (sourceApp === 'sindcopilot') return env('STAFF_SINDCOPILOT_SESSION_URL') || 'https://sindcopilot.com/api/staff/session'
+  if (sourceApp === 'mindcompliance') return env('STAFF_MINDCOMPLIANCE_SESSION_URL') || 'https://mindcompliance.org/api/staff/session'
   return env('STAFF_HEALTHWALLET_SESSION_URL') || 'https://mydatamed.com/api/staff/session'
 }
 
-async function validateHealthSession(token: string, subjectId: string, sourceApp: SourceApp) {
+async function validateHealthSession(token: string, subjectId: string, sourceApp: SourceApp = 'healthwallet') {
   if (!token) return false
   const url = sessionUrlForSource(sourceApp)
+  if (!url) return false
   try {
     const response = await fetch(url, {
       method: 'GET',
@@ -125,6 +125,22 @@ async function authorize(request: Request) {
 
   if (sourceApp === 'nexa') {
     const expected = env('STAFF_NEXA_SERVICE_KEY')
+    if (!expected || token !== expected) return null
+    return { sourceApp, subjectId }
+  }
+
+  // Modo e NexJud: service key própria, como a Nexa. A conversa usa a
+  // modo-assistant.mts / nexjud-assistant.mts direto; o gateway não oferece
+  // capability web para essas fontes (403 abaixo). mindsteps-assistant.mts,
+  // sindcopilot-assistant.mts e mindcompliance-assistant.mts idem.
+  if (sourceApp === 'modo') {
+    const expected = env('STAFF_MODO_SERVICE_KEY')
+    if (!expected || token !== expected) return null
+    return { sourceApp, subjectId }
+  }
+
+  if (sourceApp === 'nexjud') {
+    const expected = env('STAFF_NEXJUD_SERVICE_KEY')
     if (!expected || token !== expected) return null
     return { sourceApp, subjectId }
   }
@@ -461,7 +477,11 @@ export default async (request: Request) => {
         nexa: 'federated_action_audit',
         healthwallet: 'ephemeral_web_search',
         mydatamed: 'ephemeral_web_search',
-        sindcopilot: 'ephemeral_web_search',
+        mindsteps: 'assistant_only',
+        sindcopilot: 'assistant_only',
+        mindcompliance: 'assistant_only',
+        modo: 'brand_context_only',
+        nexjud: 'assistant_only',
       },
     })
   }
@@ -497,6 +517,28 @@ export default async (request: Request) => {
       }
       const result = await routeNexa(request, auth.subjectId, message, profile)
       return json(200, result as Record<string, unknown>)
+    }
+
+    // Fontes assistant-only: Nenhuma capability web habilitada para o MindCompliance
+    // nem para MindSteps/SindCopilot/Modo/NexJud. A conversa da Maya de cada produto vive na sua
+    // função dedicada (<produto>-assistant.mts), nunca neste gateway. Nenhuma
+    // capability web é habilitada para elas — em especial, a busca de horários
+    // de clínica (web.appointment.search) NÃO pode ser disparada por fonte de
+    // escola/condomínio/empresa/marketing/advocacia.
+    if (auth.sourceApp === 'mindsteps') {
+      return json(403, { error: 'unsupported_scope' })
+    }
+    if (auth.sourceApp === 'sindcopilot') {
+      return json(403, { error: 'unsupported_scope' })
+    }
+    if (auth.sourceApp === 'mindcompliance') {
+      return json(403, { error: 'unsupported_scope' })
+    }
+    if (auth.sourceApp === 'modo') {
+      return json(403, { error: 'unsupported_scope' })
+    }
+    if (auth.sourceApp === 'nexjud') {
+      return json(403, { error: 'unsupported_scope' })
     }
 
     if (capability !== 'web.appointment.search') {
