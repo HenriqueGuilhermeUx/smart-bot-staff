@@ -80,3 +80,17 @@ test('Browser Use stays on V4 with bounded cost and recording disabled', () => {
   assert.match(core, /0\.45/)
   assert.match(core, /0\.30/)
 })
+
+// Regressão Maya 30/12: nenhuma source pode sumir do gateway num merge
+// fora de sequência (ver scripts/maya-sources.test.mjs para a versão completa).
+test('Maya gateway keeps every product source and blocks assistant-only ones', () => {
+  for (const source of ['nexa', 'healthwallet', 'mydatamed', 'mindsteps', 'sindcopilot', 'mindcompliance', 'modo', 'nexjud']) {
+    assert.match(gateway, new RegExp(`'${source}'`))
+    assert.match(gateway, new RegExp(`source === '${source}'`))
+  }
+  const appointmentGate = gateway.indexOf("capability !== 'web.appointment.search'")
+  for (const source of ['mindsteps', 'sindcopilot', 'mindcompliance', 'modo', 'nexjud']) {
+    const block = gateway.indexOf(`auth.sourceApp === '${source}'`)
+    assert.ok(block > 0 && block < appointmentGate, `bloqueio 403 de ${source} antes da busca de horários`)
+  }
+})
