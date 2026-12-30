@@ -21,6 +21,14 @@
  * - Uma Maya por produto: sem memória compartilhada, sem dado de outro produto.
  */
 
+import {
+  assistantUsageLimits,
+  consumeAssistantQuota,
+  quotaBlockedBody,
+  quotaStoreUnavailableBody,
+  recordAssistantUsage,
+} from './_shared/assistant-usage.mts'
+
 type BrandContext = {
   id?: string
   name?: string
@@ -69,12 +77,13 @@ type AssistantPayload = {
   correlationId?: string
 }
 
-const json = (body: unknown, status = 200) =>
+const json = (body: unknown, status = 200, extraHeaders: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      ...extraHeaders,
     },
   })
 
@@ -233,6 +242,8 @@ export default async (request: Request) => {
       externalActions: false,
       authorityLevel: 1,
       authorityNote: 'Prepara para aprovação em 1 toque; nunca publica, aprova ou cria peça sozinha.',
+      dailyUserLimit: assistantUsageLimits('modo').userDailyLimit,
+      dailyProductLimit: assistantUsageLimits('modo').productDailyLimit,
       capabilities: ['conversation', 'context_reasoning', 'brief_drafting', 'next_step_structuring'],
     })
   }
@@ -258,6 +269,26 @@ export default async (request: Request) => {
   const openaiKey = String(process.env.OPENAI_API_KEY || '')
   if (!openaiKey) return json({ error: 'openai_not_configured' }, 503)
   const model = String(process.env.OPENAI_STAFF_MODO_MODEL || process.env.OPENAI_STAFF_MODEL || 'gpt-4o-mini')
+
+  // Teto diário (usuário + produto) fail-closed ANTES do provedor.
+  const quota = await consumeAssistantQuota({ product: 'modo', subjectId: workspaceId })
+  if (!quota.allowed) {
+    await recordAssistantUsage({
+      product: 'modo',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: quota.reason === 'usage_store_unavailable' ? 'usage_store_unavailable' : `blocked_${quota.reason}`,
+      quota,
+    })
+    if (quota.reason === 'usage_store_unavailable') {
+      return json(quotaStoreUnavailableBody({ workspaceId: workspaceId, correlationId: payload.correlationId || null }), 503)
+    }
+    return json(
+      quotaBlockedBody(quota, { workspaceId: workspaceId, correlationId: payload.correlationId || null }),
+      429,
+      { 'retry-after': String(quota.retryAfterSeconds) },
+    )
+  }
 
   const system = `Você é a Maya, assistente da Modo — diretora criativa para publicações, conteúdo, arte e marketing.
 
@@ -296,13 +327,46 @@ Contagens: ${JSON.stringify(context.counts || {})}`
     })
 
     const result = await response.json().catch(() => ({}))
+    const usage = result?.usage ? {
+      promptTokens: Number(result.usage.prompt_tokens || 0),
+      completionTokens: Number(result.usage.completion_tokens || 0),
+      cachedTokens: Number(result.usage.prompt_tokens_details?.cached_tokens || 0),
+    } : null
     if (!response.ok) {
       console.error('modo-assistant OpenAI error', response.status)
-      return json({ error: 'assistant_provider_failed' }, 502)
+      await recordAssistantUsage({
+        product: 'modo',
+        conversationId: payload.correlationId || null,
+        model,
+        outcome: 'provider_error',
+        quota,
+        usage,
+        providerStatus: response.status,
+      })
+      return json({ error: 'assistant_provider_failed', message: 'A Maya não conseguiu responder agora. Tente novamente.' }, 502)
     }
 
     const content = String(result?.choices?.[0]?.message?.content || '').trim()
-    if (!content) return json({ error: 'empty_assistant_response' }, 502)
+    if (!content) {
+      await recordAssistantUsage({
+        product: 'modo',
+        conversationId: payload.correlationId || null,
+        model,
+        outcome: 'empty_response',
+        quota,
+        usage,
+      })
+      return json({ error: 'empty_assistant_response', message: 'A Maya não conseguiu responder agora. Tente novamente.' }, 502)
+    }
+
+    const measured = await recordAssistantUsage({
+      product: 'modo',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: 'ok',
+      quota,
+      usage,
+    })
 
     return json({
       ok: true,
@@ -313,14 +377,30 @@ Contagens: ${JSON.stringify(context.counts || {})}`
       personalMemoryAccess: false,
       externalActions: false,
       authorityLevel: 1,
-      usage: result?.usage ? {
-        promptTokens: Number(result.usage.prompt_tokens || 0),
-        completionTokens: Number(result.usage.completion_tokens || 0),
-        totalTokens: Number(result.usage.total_tokens || 0),
+      usage: usage ? {
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        cachedTokens: usage.cachedTokens,
+        totalTokens: usage.promptTokens + usage.completionTokens,
+        estimatedCostUsd: measured.estimatedCostUsd,
       } : null,
+      quota: {
+        userCountToday: quota.userCountToday,
+        productCountToday: quota.productCountToday,
+        userDailyLimit: quota.userDailyLimit,
+        productDailyLimit: quota.productDailyLimit,
+        store: quota.store,
+      },
     })
   } catch (error) {
     console.error('modo-assistant error', error instanceof Error ? error.message.slice(0, 160) : 'unknown')
-    return json({ error: 'assistant_unavailable' }, 502)
+    await recordAssistantUsage({
+      product: 'modo',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: 'provider_unavailable',
+      quota,
+    }).catch(() => null)
+    return json({ error: 'assistant_unavailable', message: 'A Maya está temporariamente indisponível. Tente novamente.' }, 502)
   }
 }

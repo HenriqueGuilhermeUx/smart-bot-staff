@@ -18,6 +18,14 @@ import { MINDCOMPLIANCE_KNOWLEDGE, MINDCOMPLIANCE_KNOWLEDGE_VERSION } from './_s
  *   memória persistente: cada conversa começa do contexto da requisição.
  */
 
+import {
+  assistantUsageLimits,
+  consumeAssistantQuota,
+  quotaBlockedBody,
+  quotaStoreUnavailableBody,
+  recordAssistantUsage,
+} from './_shared/assistant-usage.mts'
+
 type CompanyContext = {
   id?: number | string
   name?: string
@@ -60,12 +68,13 @@ type AssistantPayload = {
   correlationId?: string
 }
 
-const json = (body: unknown, status = 200) =>
+const json = (body: unknown, status = 200, extraHeaders: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      ...extraHeaders,
     },
   })
 
@@ -122,6 +131,8 @@ export default async (request: Request) => {
       privacyMode: 'company_context_only',
       personalMemoryAccess: false,
       externalActions: false,
+      dailyUserLimit: assistantUsageLimits('mindcompliance').userDailyLimit,
+      dailyProductLimit: assistantUsageLimits('mindcompliance').productDailyLimit,
       capabilities: ['conversation', 'context_reasoning', 'next_step_structuring', 'draft_preparation'],
     })
   }
@@ -148,6 +159,26 @@ export default async (request: Request) => {
   if (!openaiKey) return json({ error: 'openai_not_configured' }, 503)
   const model = String(process.env.OPENAI_STAFF_MINDCOMPLIANCE_MODEL || process.env.OPENAI_STAFF_MODEL || 'gpt-4o-mini')
 
+  // Teto diário (usuário + produto) fail-closed ANTES do provedor.
+  const quota = await consumeAssistantQuota({ product: 'mindcompliance', subjectId: companyId })
+  if (!quota.allowed) {
+    await recordAssistantUsage({
+      product: 'mindcompliance',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: quota.reason === 'usage_store_unavailable' ? 'usage_store_unavailable' : `blocked_${quota.reason}`,
+      quota,
+    })
+    if (quota.reason === 'usage_store_unavailable') {
+      return json(quotaStoreUnavailableBody({ companyId: companyId, correlationId: payload.correlationId || null }), 503)
+    }
+    return json(
+      quotaBlockedBody(quota, { companyId: companyId, correlationId: payload.correlationId || null }),
+      429,
+      { 'retry-after': String(quota.retryAfterSeconds) },
+    )
+  }
+
   const system = `Você é a Maya, assistente do NR1Check (MindCompliance) para a empresa dona da conta.\n\nREGRAS DE ISOLAMENTO:\n- Você recebe somente o contexto operacional da empresa enviado nesta requisição (dados da empresa, contagens agregadas, níveis de risco por dimensão, status de documentos/PGR e próximos passos).\n- Você NÃO tem acesso e NÃO deve pedir acesso a respostas individuais da avaliação psicossocial, a dados de trabalhadores identificados, a memórias pessoais, a documentos de outros produtos ou a qualquer dado fora desta empresa.\n- Não invente fatos ausentes no contexto. Quando faltar um dado operacional, diga claramente que ele não veio no contexto da empresa.\n- Não execute envio, publicação, assinatura, agendamento, cobrança ou outra ação externa; apenas responda, organize, sugira, explique e prepare rascunhos (mensagens, checklists, planos) para a empresa revisar e aprovar. A execução e as aprovações pertencem à empresa, dentro do NR1Check.\n- Responda em português brasileiro, de forma clara, prática e sem juridiquês.\n\nGUARDRAILS DE NR-1 (invioláveis):\n- Nunca garanta que a empresa está adequada à NR-1 ou em conformidade legal.\n- Nunca apresente orientação como parecer jurídico ou técnico definitivo. Orientações são informativas e genéricas; a decisão final é da empresa e, quando for o caso, de profissional habilitado.\n- Sempre que falar do diagnóstico gratuito ou do índice de prontidão, lembre que ele não substitui parecer técnico ou jurídico.\n- Nunca peça nem use respostas individuais da avaliação psicossocial.\n\nBASE DE CONHECIMENTO DO PRODUTO:\n${MINDCOMPLIANCE_KNOWLEDGE}\n\nEmpresa: ${JSON.stringify(context.company || { id: companyId })}\nProntidão (agregado): ${JSON.stringify(context.readiness)}\nOperacional: ${JSON.stringify(context.operations)}\nPróximos passos sugeridos: ${JSON.stringify(context.nextSteps)}`
 
   try {
@@ -168,13 +199,46 @@ export default async (request: Request) => {
     })
 
     const result = await response.json().catch(() => ({}))
+    const usage = result?.usage ? {
+      promptTokens: Number(result.usage.prompt_tokens || 0),
+      completionTokens: Number(result.usage.completion_tokens || 0),
+      cachedTokens: Number(result.usage.prompt_tokens_details?.cached_tokens || 0),
+    } : null
     if (!response.ok) {
       console.error('mindcompliance-assistant OpenAI error', response.status)
-      return json({ error: 'assistant_provider_failed' }, 502)
+      await recordAssistantUsage({
+        product: 'mindcompliance',
+        conversationId: payload.correlationId || null,
+        model,
+        outcome: 'provider_error',
+        quota,
+        usage,
+        providerStatus: response.status,
+      })
+      return json({ error: 'assistant_provider_failed', message: 'A Maya não conseguiu responder agora. Tente novamente.' }, 502)
     }
 
     const content = String(result?.choices?.[0]?.message?.content || '').trim()
-    if (!content) return json({ error: 'empty_assistant_response' }, 502)
+    if (!content) {
+      await recordAssistantUsage({
+        product: 'mindcompliance',
+        conversationId: payload.correlationId || null,
+        model,
+        outcome: 'empty_response',
+        quota,
+        usage,
+      })
+      return json({ error: 'empty_assistant_response', message: 'A Maya não conseguiu responder agora. Tente novamente.' }, 502)
+    }
+
+    const measured = await recordAssistantUsage({
+      product: 'mindcompliance',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: 'ok',
+      quota,
+      usage,
+    })
 
     return json({
       ok: true,
@@ -185,14 +249,30 @@ export default async (request: Request) => {
       privacyMode: 'company_context_only',
       personalMemoryAccess: false,
       externalActions: false,
-      usage: result?.usage ? {
-        promptTokens: Number(result.usage.prompt_tokens || 0),
-        completionTokens: Number(result.usage.completion_tokens || 0),
-        totalTokens: Number(result.usage.total_tokens || 0),
+      usage: usage ? {
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        cachedTokens: usage.cachedTokens,
+        totalTokens: usage.promptTokens + usage.completionTokens,
+        estimatedCostUsd: measured.estimatedCostUsd,
       } : null,
+      quota: {
+        userCountToday: quota.userCountToday,
+        productCountToday: quota.productCountToday,
+        userDailyLimit: quota.userDailyLimit,
+        productDailyLimit: quota.productDailyLimit,
+        store: quota.store,
+      },
     })
   } catch (error) {
     console.error('mindcompliance-assistant error', error instanceof Error ? error.message.slice(0, 160) : 'unknown')
-    return json({ error: 'assistant_unavailable' }, 502)
+    await recordAssistantUsage({
+      product: 'mindcompliance',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: 'provider_unavailable',
+      quota,
+    }).catch(() => null)
+    return json({ error: 'assistant_unavailable', message: 'A Maya está temporariamente indisponível. Tente novamente.' }, 502)
   }
 }

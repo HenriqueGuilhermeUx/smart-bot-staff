@@ -14,13 +14,14 @@
     "android:open": "npx cap open android",
     "android:run": "npm run android:sync && npx cap run android",
     "test:browser-actions": "node --test scripts/browser-actions.test.mjs",
-    "test:capabilities": "node --test scripts/staff-capabilities.test.mjs",
+    "test:capabilities": "node --test scripts/staff-capabilities.test.mjs scripts/mydatamed-assistant.test.mjs scripts/assistant-usage.test.mjs",
     "test:mydatamed-assistant": "node --test scripts/mydatamed-assistant.test.mjs",
     "test:maya-sources": "node --test scripts/maya-sources.test.mjs",
     "test:sindcopilot-assistant": "node --test scripts/sindcopilot-assistant.test.mjs",
     "test:mindcompliance-assistant": "node --test scripts/mindcompliance-assistant.test.mjs",
     "test:modo-assistant": "node --test scripts/modo-assistant.test.mjs",
-    "test:nexjud-assistant": "node --test scripts/nexjud-assistant.test.mjs"
+    "test:nexjud-assistant": "node --test scripts/nexjud-assistant.test.mjs",
+    "test:assistant-usage": "node --test scripts/assistant-usage.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "8.4.1",

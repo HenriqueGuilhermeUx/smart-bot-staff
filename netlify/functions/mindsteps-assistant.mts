@@ -25,6 +25,14 @@
 //   autorizados (professor, coordenação, responsável legal do aluno).
 // - Sem memória persistente: cada conversa começa do contexto enviado.
 
+import {
+  assistantUsageLimits,
+  consumeAssistantQuota,
+  quotaBlockedBody,
+  quotaStoreUnavailableBody,
+  recordAssistantUsage,
+} from './_shared/assistant-usage.mts'
+
 type ActorRole = 'student' | 'teacher' | 'guardian' | 'coordinator' | 'school'
 
 type MindStepsContext = {
@@ -56,12 +64,13 @@ type AssistantPayload = {
   correlationId?: string
 }
 
-const json = (body: unknown, status = 200) =>
+const json = (body: unknown, status = 200, extraHeaders: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      ...extraHeaders,
     },
   })
 
@@ -154,6 +163,8 @@ export default async (request: Request) => {
       privacyMode: 'mindsteps_context_only',
       personalMemoryAccess: false,
       externalActions: false,
+      dailyUserLimit: assistantUsageLimits('mindsteps').userDailyLimit,
+      dailyProductLimit: assistantUsageLimits('mindsteps').productDailyLimit,
       capabilities: ['conversation', 'context_reasoning', 'next_step_structuring', 'draft_preparation'],
     })
   }
@@ -181,6 +192,28 @@ export default async (request: Request) => {
   const model = String(
     process.env.OPENAI_STAFF_MINDSTEPS_MODEL || process.env.OPENAI_STAFF_MODEL || 'gpt-4o-mini',
   )
+
+  // Teto diário fail-closed ANTES do provedor. Sujeito = instituição
+  // (header ou contexto); sem instituição, balde único conservador.
+  const quotaSubject = context.institution?.id || institutionId || 'unknown-institution'
+  const quota = await consumeAssistantQuota({ product: 'mindsteps', subjectId: quotaSubject })
+  if (!quota.allowed) {
+    await recordAssistantUsage({
+      product: 'mindsteps',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: quota.reason === 'usage_store_unavailable' ? 'usage_store_unavailable' : `blocked_${quota.reason}`,
+      quota,
+    })
+    if (quota.reason === 'usage_store_unavailable') {
+      return json(quotaStoreUnavailableBody({ correlationId: payload.correlationId || null }), 503)
+    }
+    return json(
+      quotaBlockedBody(quota, { correlationId: payload.correlationId || null }),
+      429,
+      { 'retry-after': String(quota.retryAfterSeconds) },
+    )
+  }
 
   const system = `Você é a Maya, assistente operacional do MindSteps para a escola, o professor e a família.
 
@@ -225,13 +258,46 @@ Responda em português brasileiro, de forma clara, prática e adequada a quem es
     })
 
     const result = await response.json().catch(() => ({}))
+    const usage = result?.usage ? {
+      promptTokens: Number(result.usage.prompt_tokens || 0),
+      completionTokens: Number(result.usage.completion_tokens || 0),
+      cachedTokens: Number(result.usage.prompt_tokens_details?.cached_tokens || 0),
+    } : null
     if (!response.ok) {
       console.error('mindsteps-assistant OpenAI error', response.status)
-      return json({ error: 'assistant_provider_failed' }, 502)
+      await recordAssistantUsage({
+        product: 'mindsteps',
+        conversationId: payload.correlationId || null,
+        model,
+        outcome: 'provider_error',
+        quota,
+        usage,
+        providerStatus: response.status,
+      })
+      return json({ error: 'assistant_provider_failed', message: 'A Maya não conseguiu responder agora. Tente novamente.' }, 502)
     }
 
     const content = String(result?.choices?.[0]?.message?.content || '').trim()
-    if (!content) return json({ error: 'empty_assistant_response' }, 502)
+    if (!content) {
+      await recordAssistantUsage({
+        product: 'mindsteps',
+        conversationId: payload.correlationId || null,
+        model,
+        outcome: 'empty_response',
+        quota,
+        usage,
+      })
+      return json({ error: 'empty_assistant_response', message: 'A Maya não conseguiu responder agora. Tente novamente.' }, 502)
+    }
+
+    const measured = await recordAssistantUsage({
+      product: 'mindsteps',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: 'ok',
+      quota,
+      usage,
+    })
 
     return json({
       ok: true,
@@ -242,19 +308,33 @@ Responda em português brasileiro, de forma clara, prática e adequada a quem es
       privacyMode: 'mindsteps_context_only',
       personalMemoryAccess: false,
       externalActions: false,
-      usage: result?.usage
-        ? {
-            promptTokens: Number(result.usage.prompt_tokens || 0),
-            completionTokens: Number(result.usage.completion_tokens || 0),
-            totalTokens: Number(result.usage.total_tokens || 0),
-          }
-        : null,
+      usage: usage ? {
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        cachedTokens: usage.cachedTokens,
+        totalTokens: usage.promptTokens + usage.completionTokens,
+        estimatedCostUsd: measured.estimatedCostUsd,
+      } : null,
+      quota: {
+        userCountToday: quota.userCountToday,
+        productCountToday: quota.productCountToday,
+        userDailyLimit: quota.userDailyLimit,
+        productDailyLimit: quota.productDailyLimit,
+        store: quota.store,
+      },
     })
   } catch (error) {
     console.error(
       'mindsteps-assistant error',
       error instanceof Error ? error.message.slice(0, 160) : 'unknown',
     )
-    return json({ error: 'assistant_unavailable' }, 502)
+    await recordAssistantUsage({
+      product: 'mindsteps',
+      conversationId: payload.correlationId || null,
+      model,
+      outcome: 'provider_unavailable',
+      quota,
+    }).catch(() => null)
+    return json({ error: 'assistant_unavailable', message: 'A Maya está temporariamente indisponível. Tente novamente.' }, 502)
   }
 }
